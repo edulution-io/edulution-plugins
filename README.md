@@ -36,7 +36,7 @@ apps/
         └── <assets>/             # optional – static files the platform fetches at runtime
 ```
 
-edulution-ui loads `docker-compose.yml` directly from this repository (raw GitHub) when an application is installed. A container directory may also host other static assets that the edulution platform fetches at runtime — for example the SOGo webmail themes under `apps/mail/edulution-mail/sogo/`, which the platform reads to check for and apply theme updates.
+edulution-ui loads `docker-compose.yml` and the Traefik configuration from the latest [signed plugin catalog](#signed-plugin-catalog) when an application is installed; older edulution-ui versions still read them directly from `main` (raw GitHub). A container directory may also host other static assets that the edulution platform fetches at runtime — for example the SOGo webmail themes under `apps/mail/edulution-mail/sogo/`, which the platform reads to check for and apply theme updates.
 
 ## Available applications
 
@@ -64,6 +64,35 @@ Values inside the compose files use two different placeholder syntaxes that edul
 | `${...}` | `${EDULUTION_EUROOFFICE_JWT_SECRET}` | Resolved from the **API environment** (`appConfigValues` / `process.env`). Secrets (passwords, JWT secrets, …) that have no value are **auto-generated** and persisted. Supports `${VAR:-default}` fallbacks. |
 
 Rule of thumb: use `<...>` for values the admin must provide (hostnames, external URLs), and `${...}` for values that come from the edulution environment or should be generated automatically (secrets, passwords, tokens).
+
+## Signed plugin catalog
+
+A change merged to `main` reaches edulution installations only once it is part of a signed catalog. The catalog is `catalog.json`: every `*.yml` file under `apps/` with its contents, the commit it was built from and a version that only ever grows. It is published with its minisign signature `catalog.json.minisig` as the release `catalog-v<version>`. edulution-ui verifies the signature with the public key it ships, refuses a catalog older than the newest one it has accepted, and keeps using its last valid catalog when the newest one cannot be fetched or verified.
+
+The signature states that a maintainer reviewed and released this content; it does not make the content safe. Review what you sign.
+
+### Releasing a catalog
+
+1. Merge the plugin change to `main`.
+2. Run **Actions → Sign plugin catalog → Run workflow** on `main`. The workflow refuses any other branch.
+3. The *Build catalog* job writes the diff of every `*.yml` under `apps/` since the previous catalog into its job summary.
+4. A reviewer of the `plugin-catalog-signing` environment, other than the person who started the run, reads that diff and approves the *Sign and publish* job. Approving means having reviewed the diff.
+5. The job signs `catalog.json`, verifies the signature and publishes the release `catalog-v<version>`.
+
+Run the builder's tests locally with `node --test scripts/*.test.mjs`.
+
+### Repository settings the signature relies on
+
+Set by a repository admin; without them, anyone with write access can get content signed.
+
+- **Ruleset on `main`:** changes only through a pull request with one approving review by someone other than the author, code owner review required (`.github/CODEOWNERS`), no force pushes, no deletion.
+- **Environment `plugin-catalog-signing`:** required reviewers, *Prevent self-reviews* on, deployment branches limited to `main`. Secret `MINISIGN_SECRET_KEY`, variable `MINISIGN_PUBLIC_KEY`.
+- **Immutable releases** on, so a published catalog and its tag cannot be changed.
+- **Team access:** `release-managers` needs write access to count as code owner of `.github/` and `scripts/`.
+
+### Key handling
+
+Generate the key pair once, on a trusted machine: `minisign -G -W -p plugin-catalog.pub -s plugin-catalog.key`. The CI copy has no password (`-W`) because a password stored next to the key in the same environment adds nothing; keep an offline backup of the key encrypted. Store the contents of `plugin-catalog.key` as `MINISIGN_SECRET_KEY` and the second line of `plugin-catalog.pub` as `MINISIGN_PUBLIC_KEY`, and hand the public key to edulution-ui. Rotating the key needs an edulution-ui release that ships the new public key before the first catalog signed with it.
 
 ## Prerequisites
 

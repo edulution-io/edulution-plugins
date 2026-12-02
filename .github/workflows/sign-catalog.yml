@@ -1,0 +1,136 @@
+name: Sign plugin catalog
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sign-catalog
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build catalog
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Refuse anything but main
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::The plugin catalog is signed from main only, not from ${GITHUB_REF}."
+          exit 1
+
+      - name: Check out main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Test the catalog builder
+        run: node --test scripts/*.test.mjs
+
+      - name: Determine the catalog version
+        id: version
+        run: |
+          previous_tag="$(git tag --list 'catalog-v*' --sort=-version:refname | head -n 1)"
+          previous_version="${previous_tag#catalog-v}"
+          if [ -n "${previous_tag}" ] && ! [[ "${previous_version}" =~ ^[0-9]+$ ]]; then
+            echo "::error::Unexpected catalog tag ${previous_tag}."
+            exit 1
+          fi
+          echo "version=$(( ${previous_version:-0} + 1 ))" >> "${GITHUB_OUTPUT}"
+          echo "previous_tag=${previous_tag}" >> "${GITHUB_OUTPUT}"
+
+      - name: Build catalog.json
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: node scripts/build-catalog.mjs --version "${VERSION}" --commit "${GITHUB_SHA}" --out catalog.json
+
+      - name: Show what the signature will cover
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          PREVIOUS_TAG: ${{ steps.version.outputs.previous_tag }}
+        run: |
+          empty_tree="$(git hash-object -t tree /dev/null)"
+          base="${PREVIOUS_TAG:-${empty_tree}}"
+          {
+            echo "## Plugin catalog v${VERSION}"
+            echo
+            echo "Commit \`${GITHUB_SHA}\`, compared with \`${PREVIOUS_TAG:-nothing (first catalog)}\`."
+            echo "Approving the signing job means you reviewed this diff."
+            echo
+            echo '```diff'
+            git diff "${base}" "${GITHUB_SHA}" -- ':(glob)apps/**/*.yml'
+            echo '```'
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Keep catalog.json for the signing job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: catalog
+          path: catalog.json
+          if-no-files-found: error
+          retention-days: 1
+
+  sign:
+    name: Sign and publish
+    needs: build
+    runs-on: ubuntu-24.04
+    environment: plugin-catalog-signing
+    permissions:
+      contents: write
+    steps:
+      - name: Refuse anything but main
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::The plugin catalog is signed from main only, not from ${GITHUB_REF}."
+          exit 1
+
+      - name: Fetch catalog.json
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: catalog
+
+      - name: Check the catalog matches this run
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          jq --exit-status --arg commit "${GITHUB_SHA}" --argjson version "${VERSION}" \
+            '.type == "edulution-plugin-catalog" and .commit == $commit and .version == $version' catalog.json
+
+      - name: Install minisign
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends minisign
+
+      - name: Sign catalog.json
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          umask 077
+          key_file="${RUNNER_TEMP}/catalog.key"
+          trap 'rm -f "${key_file}"' EXIT
+          printf '%s\n' "${MINISIGN_SECRET_KEY}" > "${key_file}"
+          minisign -S -s "${key_file}" -m catalog.json \
+            -t "edulution-plugin-catalog v${VERSION} ${GITHUB_SHA}" < /dev/null
+
+      - name: Verify the signature
+        env:
+          MINISIGN_PUBLIC_KEY: ${{ vars.MINISIGN_PUBLIC_KEY }}
+        run: minisign -V -P "${MINISIGN_PUBLIC_KEY}" -m catalog.json
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          gh release create "catalog-v${VERSION}" catalog.json catalog.json.minisig \
+            --repo "${GITHUB_REPOSITORY}" \
+            --target "${GITHUB_SHA}" \
+            --title "Plugin catalog v${VERSION}" \
+            --notes "Signed plugin catalog of ${GITHUB_SHA}." \
+            --latest
