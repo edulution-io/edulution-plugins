@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { buildCatalog, collectCatalogFiles, serializeCatalog } from './build-catalog.mjs';
+import { assertCatalogContents, buildCatalog, collectCatalogFiles, serializeCatalog } from './build-catalog.mjs';
 
 const COMMIT = 'd4e0aff1d4e0aff1d4e0aff1d4e0aff1d4e0aff1';
+const BUILDER = fileURLToPath(new URL('./build-catalog.mjs', import.meta.url));
 
 const createAppsDirectory = () => {
   const appsDirectory = mkdtempSync(join(tmpdir(), 'catalog-apps-'));
@@ -16,10 +17,12 @@ const createAppsDirectory = () => {
   writeFileSync(join(appsDirectory, 'mail', 'edulution-mail', 'docker-compose.yml'), 'services:\n  mail: {}\n');
   writeFileSync(join(appsDirectory, 'mail', 'edulution-mail', 'mail.yml'), '# version: v1.0\nhttp: {}\n');
   writeFileSync(join(appsDirectory, 'mail', 'edulution-mail', 'sogo', 'custom-theme.css'), 'body {}\n');
-  writeFileSync(join(appsDirectory, 'filesharing', 'edulution-onlyoffice', 'docker-compose.yml'), 'services: {}\r\n');
+  writeFileSync(join(appsDirectory, 'filesharing', 'edulution-onlyoffice', 'docker-compose.yml'), 'services: {}\n');
   writeFileSync(join(appsDirectory, 'filesharing', 'edulution-onlyoffice', 'docker-compose.yml.template'), 'x\n');
   return appsDirectory;
 };
+
+const runBuilder = (script, args) => execFileSync(process.execPath, [script, ...args], { stdio: 'pipe' });
 
 test('collects only yml files, keyed by their path under apps, in sorted order', () => {
   const files = collectCatalogFiles(createAppsDirectory());
@@ -31,17 +34,39 @@ test('collects only yml files, keyed by their path under apps, in sorted order',
   ]);
 });
 
-test('keeps file contents byte for byte, including CRLF', () => {
-  const files = collectCatalogFiles(createAppsDirectory());
+test('keeps file contents byte for byte, including umlauts and dashes', () => {
+  const appsDirectory = createAppsDirectory();
+  writeFileSync(join(appsDirectory, 'mail', 'edulution-mail', 'mail.yml'), '# Größe — für Übersicht\nhttp: {}\n');
 
-  assert.equal(files['filesharing/edulution-onlyoffice/docker-compose.yml'], 'services: {}\r\n');
+  assert.equal(collectCatalogFiles(appsDirectory)['mail/edulution-mail/mail.yml'], '# Größe — für Übersicht\nhttp: {}\n');
 });
 
-test('keeps a byte order mark', () => {
-  const appsDirectory = createAppsDirectory();
-  writeFileSync(join(appsDirectory, 'mail', 'edulution-mail', 'mail.yml'), '﻿http: {}\n');
+test('refuses line breaks other than LF and invisible characters', () => {
+  const refused = {
+    'CR': 'a: 1\r\n',
+    'NEL': 'image: nginx\u0085    privileged: true\n',
+    'LINE SEPARATOR': 'image: nginx\u2028    privileged: true\n',
+    'PARAGRAPH SEPARATOR': 'a\u2029b\n',
+    'ESC': '# \u001b[1A\n',
+    'TAB': 'a:\t1\n',
+    'NUL': 'a\u0000\n',
+    'BOM': '\ufeffa: 1\n',
+    'ZERO WIDTH SPACE': 'a\u200b: 1\n',
+    'RIGHT-TO-LEFT OVERRIDE': '# \u202e\n',
+    'NO-BREAK SPACE': 'a:\u00a01\n',
+    'SOFT HYPHEN': 'a\u00ad\n',
+    'VARIATION SELECTOR': 'a\ufe0f\n',
+    'TAG CHARACTER': 'a\u{e0041}\n',
+    'HANGUL FILLER': 'a\u3164\n',
+    'BRAILLE BLANK': 'a\u2800\n',
+  };
+  for (const [name, contents] of Object.entries(refused)) {
+    assert.throws(() => assertCatalogContents('a/b.yml', contents), /a\/b\.yml:1 contains U\+/, name);
+  }
+});
 
-  assert.equal(collectCatalogFiles(appsDirectory)['mail/edulution-mail/mail.yml'], '﻿http: {}\n');
+test('names the line of a refused character', () => {
+  assert.throws(() => assertCatalogContents('a/b.yml', 'a: 1\nb: 2\u2028\n'), /a\/b\.yml:2 contains U\+2028/);
 });
 
 test('refuses a file that is not valid UTF-8', () => {
@@ -49,6 +74,15 @@ test('refuses a file that is not valid UTF-8', () => {
   writeFileSync(join(appsDirectory, 'mail', 'edulution-mail', 'mail.yml'), Buffer.from([0xff, 0xfe, 0x00]));
 
   assert.throws(() => collectCatalogFiles(appsDirectory));
+});
+
+test('refuses YAML files the catalog would leave out', () => {
+  for (const name of ['mail.yaml', 'mail.YML', 'mail.Yaml']) {
+    const appsDirectory = createAppsDirectory();
+    writeFileSync(join(appsDirectory, 'mail', name), 'a: 1\n');
+
+    assert.throws(() => collectCatalogFiles(appsDirectory), /would be left out of the catalog/, name);
+  }
 });
 
 test('refuses a symlinked file', () => {
@@ -65,22 +99,46 @@ test('refuses a symlinked apps directory', () => {
   assert.throws(() => collectCatalogFiles(linkedApps), /not a directory/);
 });
 
-test('refuses a yml file whose path cannot be extracted safely', () => {
-  const appsDirectory = createAppsDirectory();
-  writeFileSync(join(appsDirectory, 'mail', 'edulution-mail', 'mail copy.yml'), 'x\n');
+test('refuses a yml file whose path is outside the allowed characters', () => {
+  for (const name of ['mail copy.yml', '.hidden.yml']) {
+    const appsDirectory = createAppsDirectory();
+    writeFileSync(join(appsDirectory, 'mail', 'edulution-mail', name), 'x\n');
 
-  assert.throws(() => collectCatalogFiles(appsDirectory), /unexpected catalog path/);
+    assert.throws(() => collectCatalogFiles(appsDirectory), /unexpected catalog path/, name);
+  }
 });
 
 test('runs as a command from a path containing a space', () => {
-  const scriptDirectory = mkdtempSync(join(tmpdir(), 'catalog script-'));
+  const scriptDirectory = realpathSync(mkdtempSync(join(tmpdir(), 'catalog script-')));
   const script = join(scriptDirectory, 'build-catalog.mjs');
-  copyFileSync(fileURLToPath(new URL('./build-catalog.mjs', import.meta.url)), script);
+  copyFileSync(BUILDER, script);
   const out = join(scriptDirectory, 'catalog.json');
 
-  execFileSync(process.execPath, [script, '--apps', createAppsDirectory(), '--version', '2', '--commit', COMMIT, '--out', out]);
+  runBuilder(script, ['--apps', createAppsDirectory(), '--version', '2', '--commit', COMMIT, '--out', out]);
 
   assert.equal(JSON.parse(readFileSync(out, 'utf8')).version, 2);
+});
+
+test('runs as a command through a symlinked path', () => {
+  const linkDirectory = mkdtempSync(join(tmpdir(), 'catalog-symlink-'));
+  const link = join(linkDirectory, 'build-catalog.mjs');
+  symlinkSync(BUILDER, link);
+  const out = join(linkDirectory, 'catalog.json');
+
+  runBuilder(link, ['--apps', createAppsDirectory(), '--version', '3', '--commit', COMMIT, '--out', out]);
+
+  assert.equal(JSON.parse(readFileSync(out, 'utf8')).version, 3);
+});
+
+test('refuses a version that is not a plain decimal number on the command line', () => {
+  const out = join(mkdtempSync(join(tmpdir(), 'catalog-version-')), 'catalog.json');
+  for (const version of ['0x10', '1e3', ' 7 ', '07', '0']) {
+    assert.throws(
+      () => runBuilder(BUILDER, ['--apps', createAppsDirectory(), '--version', version, '--commit', COMMIT, '--out', out]),
+      /--version must be a positive decimal integer/,
+      version,
+    );
+  }
 });
 
 test('builds the catalog with its identifying fields', () => {
@@ -110,8 +168,8 @@ test('rejects a version that is not a positive integer', () => {
   }
 });
 
-test('rejects a short or uppercase commit', () => {
-  for (const commit of ['d4e0aff', COMMIT.toUpperCase(), '']) {
+test('rejects a short, long or uppercase commit', () => {
+  for (const commit of ['d4e0aff', `${COMMIT}0`, COMMIT.toUpperCase(), '']) {
     assert.throws(() => buildCatalog({ files: { a: 'x' }, version: 1, commit, createdAt: 't' }), /commit/);
   }
 });

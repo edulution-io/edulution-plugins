@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { lstatSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { lstatSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -10,12 +10,34 @@ export const CATALOG_REPOSITORY = 'edulution-io/edulution-plugins';
 export const CATALOG_FILE_EXTENSION = '.yml';
 
 const COMMIT_PATTERN = /^[0-9a-f]{40}$/;
+const VERSION_PATTERN = /^[1-9][0-9]*$/;
 const CATALOG_PATH_PATTERN = /^(?:[A-Za-z0-9_][A-Za-z0-9._-]*\/)*[A-Za-z0-9_][A-Za-z0-9._-]*\.yml$/;
+const YAML_FILE_PATTERN = /\.ya?ml$/i;
+// YAML also breaks lines at CR, NEL, U+2028 and U+2029, which diff does not, and invisible or blank-looking
+// characters hide content from the reviewer. So only LF and visible characters are allowed.
+export const INVISIBLE_CHARACTER = /[^\x20-\x7E\p{L}\p{N}\p{P}\p{S}]|[ᅟᅠ⠀ㅤﾠ]/gu;
 const utf8Decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+export const isInvokedAsScript = (moduleUrl) =>
+  Boolean(process.argv[1]) && moduleUrl === pathToFileURL(realpathSync(process.argv[1])).href;
+
+export const codePointName = (character) =>
+  `U+${character.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}`;
 
 export const assertCatalogPath = (catalogPath) => {
   if (!CATALOG_PATH_PATTERN.test(catalogPath)) {
     throw new Error(`unexpected catalog path ${JSON.stringify(catalogPath)}`);
+  }
+};
+
+export const assertCatalogContents = (catalogPath, contents) => {
+  for (const [lineIndex, line] of contents.split('\n').entries()) {
+    const match = line.match(new RegExp(INVISIBLE_CHARACTER.source, 'u'));
+    if (match) {
+      throw new Error(
+        `${catalogPath}:${lineIndex + 1} contains ${codePointName(match[0])}; only LF line breaks and visible characters are allowed`,
+      );
+    }
   }
 };
 
@@ -28,18 +50,28 @@ const listFiles = (directory) =>
     throw new Error(`${entryPath} is neither a regular file nor a directory`);
   });
 
+const isCatalogFile = (filePath) => {
+  if (filePath.endsWith(CATALOG_FILE_EXTENSION)) return true;
+  if (YAML_FILE_PATTERN.test(filePath)) {
+    throw new Error(`${filePath} would be left out of the catalog; name it *${CATALOG_FILE_EXTENSION}`);
+  }
+  return false;
+};
+
 export const collectCatalogFiles = (appsDirectory) => {
   if (!lstatSync(appsDirectory).isDirectory()) {
     throw new Error(`${appsDirectory} is not a directory`);
   }
   return Object.fromEntries(
     listFiles(appsDirectory)
-      .filter((filePath) => filePath.endsWith(CATALOG_FILE_EXTENSION))
+      .filter(isCatalogFile)
       .map((filePath) => [relative(appsDirectory, filePath).split(sep).join('/'), filePath])
       .sort(([a], [b]) => (a < b ? -1 : 1))
       .map(([catalogPath, filePath]) => {
         assertCatalogPath(catalogPath);
-        return [catalogPath, utf8Decoder.decode(readFileSync(filePath))];
+        const contents = utf8Decoder.decode(readFileSync(filePath));
+        assertCatalogContents(catalogPath, contents);
+        return [catalogPath, contents];
       }),
   );
 };
@@ -78,6 +110,10 @@ const main = () => {
       out: { type: 'string', default: 'catalog.json' },
     },
   });
+  // Number() alone would also accept 0x10, 1e3 or ' 7 '.
+  if (!VERSION_PATTERN.test(values.version ?? '')) {
+    throw new Error(`--version must be a positive decimal integer, got ${values.version}`);
+  }
 
   const catalog = buildCatalog({
     files: collectCatalogFiles(values.apps),
@@ -90,6 +126,6 @@ const main = () => {
   process.stdout.write(`Wrote ${values.out}: version ${catalog.version}, ${Object.keys(catalog.files).length} files\n`);
 };
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isInvokedAsScript(import.meta.url)) {
   main();
 }
