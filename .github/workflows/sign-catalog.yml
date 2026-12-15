@@ -121,23 +121,12 @@ jobs:
           PREVIOUS_VERSION: ${{ steps.previous.outputs.previous_version }}
           PREVIOUS_COMMIT: ${{ steps.previous.outputs.previous_commit }}
         run: |
-          review_dir="${RUNNER_TEMP}/review"
-          new_dir="catalog-v${VERSION}"
           if [ "${PREVIOUS_VERSION}" = 0 ]; then
-            old_dir="no-previous-catalog"
             baseline="nothing (first catalog)"
-            mkdir -p "${review_dir}/${old_dir}"
+            node scripts/diff-catalogs.mjs catalog.json > catalog.diff
           else
-            old_dir="catalog-v${PREVIOUS_VERSION}"
             baseline="catalog v${PREVIOUS_VERSION} (commit \`${PREVIOUS_COMMIT}\`)"
-            node scripts/extract-catalog.mjs "${RUNNER_TEMP}/previous/catalog.json" "${review_dir}/${old_dir}"
-          fi
-          node scripts/extract-catalog.mjs catalog.json "${review_dir}/${new_dir}"
-
-          status=0
-          (cd "${review_dir}" && diff -ruN --text "${old_dir}" "${new_dir}") > catalog.diff || status=$?
-          if [ "${status}" -gt 1 ]; then
-            exit "${status}"
+            node scripts/diff-catalogs.mjs --previous "${RUNNER_TEMP}/previous/catalog.json" catalog.json > catalog.diff
           fi
 
           summary="${RUNNER_TEMP}/summary.md"
