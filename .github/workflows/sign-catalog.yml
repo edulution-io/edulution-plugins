@@ -57,13 +57,11 @@ jobs:
           published_tags="$(gh release list --repo "${GITHUB_REPOSITORY}" --limit 1000 \
             --json tagName,isDraft --jq '.[] | select(.isDraft | not) | .tagName')"
 
-          highest_seen=0
+          declare -A taken_numbers=()
           while read -r tag <&3; do
             [ -n "${tag}" ] || continue
             if [[ "${tag}" =~ ${tag_pattern} ]]; then
-              if (( ${tag#catalog-v} > highest_seen )); then
-                highest_seen="${tag#catalog-v}"
-              fi
+              taken_numbers["${tag#catalog-v}"]=1
             else
               echo "- Ignored \`$(printable "${tag}")\`: not a catalog version." >> "${notes}"
             fi
@@ -115,9 +113,22 @@ jobs:
             exit 1
           fi
 
-          version=$(( highest_seen + 1 ))
+          # Numbers far above the baseline are ignored, so a single stray tag cannot use up every version.
+          version_window_end=$(( previous_version + 1000 ))
+          version=$(( previous_version + 1 ))
+          while read -r number <&3; do
+            [ -n "${number}" ] || continue
+            if (( number > version_window_end )); then
+              echo "- Ignored \`catalog-v${number}\`: more than 1000 above the baseline." >> "${notes}"
+            elif (( number >= version )); then
+              version=$(( number + 1 ))
+            fi
+          done 3< <(printf '%s\n' "${!taken_numbers[@]}" | sort -n)
+          while [ -n "${taken_numbers[${version}]:-}" ]; do
+            version=$(( version + 1 ))
+          done
           if (( version > 999999999999999 )); then
-            echo "::error::No catalog version is left above catalog-v${highest_seen}."
+            echo "::error::No catalog version is left above catalog-v${previous_version}."
             exit 1
           fi
           {
