@@ -76,7 +76,7 @@ The signature states that a maintainer reviewed and released this content; it do
 The builder refuses anything a reviewer could miss:
 
 - YAML files must be named `*.yml`; `*.yaml` or other spellings of the extension fail the build instead of being left out.
-- File contents may contain only LF line breaks and visible characters: no CR, tab, control, format or invisible characters. YAML treats CR, NEL, U+2028 and U+2029 as line breaks, which a diff does not show. Umlauts, dashes and other visible Unicode characters are fine.
+- File contents may contain only LF line breaks, printable ASCII, the German umlauts `ÄÖÜäöüß` and the dashes `–` and `—`. YAML treats CR, NEL, U+2028 and U+2029 as line breaks, which a diff does not show, and other characters can be invisible, look like ASCII or take two columns, which hides content in the review. Extend the list in `scripts/build-catalog.mjs` only with characters that are one column wide and cannot be mistaken for another.
 - No symlinks, and path segments made only of `A-Z a-z 0-9 . _ -` that do not start with a dot.
 
 ### Releasing a catalog

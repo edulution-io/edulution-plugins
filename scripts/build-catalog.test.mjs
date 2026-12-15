@@ -36,12 +36,13 @@ test('collects only yml files, keyed by their path under apps, in sorted order',
 
 test('keeps file contents byte for byte, including umlauts and dashes', () => {
   const appsDirectory = createAppsDirectory();
-  writeFileSync(join(appsDirectory, 'mail', 'edulution-mail', 'mail.yml'), '# Größe — für Übersicht\nhttp: {}\n');
+  const contents = '# Größe — für Übersicht – ÄÖÜ äöü ß\nhttp: {}\n';
+  writeFileSync(join(appsDirectory, 'mail', 'edulution-mail', 'mail.yml'), contents);
 
-  assert.equal(collectCatalogFiles(appsDirectory)['mail/edulution-mail/mail.yml'], '# Größe — für Übersicht\nhttp: {}\n');
+  assert.equal(collectCatalogFiles(appsDirectory)['mail/edulution-mail/mail.yml'], contents);
 });
 
-test('refuses line breaks other than LF and invisible characters', () => {
+test('refuses line breaks other than LF and characters outside the allowlist', () => {
   const refused = {
     'CR': 'a: 1\r\n',
     'NEL': 'image: nginx\u0085    privileged: true\n',
@@ -59,6 +60,11 @@ test('refuses line breaks other than LF and invisible characters', () => {
     'TAG CHARACTER': 'a\u{e0041}\n',
     'HANGUL FILLER': 'a\u3164\n',
     'BRAILLE BLANK': 'a\u2800\n',
+    'CJK IDEOGRAPH': 'n: \u6f22\n',
+    'FULLWIDTH LETTER': 'image: \uff4e\uff47\uff49\uff4e\uff58\n',
+    'CYRILLIC LOOK-ALIKE': 'privil\u0435ged: true\n',
+    'ACCENTED LATIN LETTER': '# caf\u00e9\n',
+    'CURLY QUOTE': 'a: \u201ctrue\u201d\n',
   };
   for (const [name, contents] of Object.entries(refused)) {
     assert.throws(() => assertCatalogContents('a/b.yml', contents), /a\/b\.yml:1 contains U\+/, name);
