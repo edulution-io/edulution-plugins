@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { buildCatalog, collectCatalogFiles, serializeCatalog } from './build-catalog.mjs';
 
 const COMMIT = 'd4e0aff1d4e0aff1d4e0aff1d4e0aff1d4e0aff1';
@@ -47,6 +49,38 @@ test('refuses a file that is not valid UTF-8', () => {
   writeFileSync(join(appsDirectory, 'mail', 'edulution-mail', 'mail.yml'), Buffer.from([0xff, 0xfe, 0x00]));
 
   assert.throws(() => collectCatalogFiles(appsDirectory));
+});
+
+test('refuses a symlinked file', () => {
+  const appsDirectory = createAppsDirectory();
+  symlinkSync(join(appsDirectory, 'mail', 'edulution-mail', 'mail.yml'), join(appsDirectory, 'mail', 'linked.yml'));
+
+  assert.throws(() => collectCatalogFiles(appsDirectory), /neither a regular file nor a directory/);
+});
+
+test('refuses a symlinked apps directory', () => {
+  const linkedApps = join(mkdtempSync(join(tmpdir(), 'catalog-link-')), 'apps');
+  symlinkSync(createAppsDirectory(), linkedApps);
+
+  assert.throws(() => collectCatalogFiles(linkedApps), /not a directory/);
+});
+
+test('refuses a yml file whose path cannot be extracted safely', () => {
+  const appsDirectory = createAppsDirectory();
+  writeFileSync(join(appsDirectory, 'mail', 'edulution-mail', 'mail copy.yml'), 'x\n');
+
+  assert.throws(() => collectCatalogFiles(appsDirectory), /unexpected catalog path/);
+});
+
+test('runs as a command from a path containing a space', () => {
+  const scriptDirectory = mkdtempSync(join(tmpdir(), 'catalog script-'));
+  const script = join(scriptDirectory, 'build-catalog.mjs');
+  copyFileSync(fileURLToPath(new URL('./build-catalog.mjs', import.meta.url)), script);
+  const out = join(scriptDirectory, 'catalog.json');
+
+  execFileSync(process.execPath, [script, '--apps', createAppsDirectory(), '--version', '2', '--commit', COMMIT, '--out', out]);
+
+  assert.equal(JSON.parse(readFileSync(out, 'utf8')).version, 2);
 });
 
 test('builds the catalog with its identifying fields', () => {

@@ -67,17 +67,21 @@ Rule of thumb: use `<...>` for values the admin must provide (hostnames, externa
 
 ## Signed plugin catalog
 
-A change merged to `main` reaches edulution installations only once it is part of a signed catalog. The catalog is `catalog.json`: every `*.yml` file under `apps/` with its contents, the commit it was built from and a version that only ever grows. It is published with its minisign signature `catalog.json.minisig` as the release `catalog-v<version>`. edulution-ui verifies the signature with the public key it ships, refuses a catalog older than the newest one it has accepted, and keeps using its last valid catalog when the newest one cannot be fetched or verified.
+edulution-ui versions that read the catalog install `docker-compose.yml` files and Traefik configurations only from a signed catalog. Older edulution-ui versions still read them from `main`, and runtime assets outside the catalog, such as the SOGo themes, are always read from `main`: for those, merging to `main` is a release. The catalog is `catalog.json`: every `*.yml` file under `apps/` with its contents, the commit it was built from and a version that only ever grows. It is published with its minisign signature `catalog.json.minisig` as the release `catalog-v<version>`. edulution-ui verifies the signature with the public key it ships, refuses a catalog older than the newest one it has accepted, and keeps using its last valid catalog when the newest one cannot be fetched or verified.
 
 The signature states that a maintainer reviewed and released this content; it does not make the content safe. Review what you sign.
 
 ### Releasing a catalog
 
-1. Merge the plugin change to `main`.
+1. Merge the plugin change to `main`. For older edulution-ui versions and runtime assets this already releases it (see above).
 2. Run **Actions → Sign plugin catalog → Run workflow** on `main`. The workflow refuses any other branch.
-3. The *Build catalog* job writes the diff of every `*.yml` under `apps/` since the previous catalog into its job summary.
-4. A reviewer of the `plugin-catalog-signing` environment, other than the person who started the run, reads that diff and approves the *Sign and publish* job. Approving means having reviewed the diff.
-5. The job signs `catalog.json`, verifies the signature and publishes the release `catalog-v<version>`.
+3. The *Build catalog* job takes the newest published catalog whose signature verifies as the baseline, checks that `main` contains its commit, and writes the diff between that catalog's contents and the new one into its job summary and the artifact `catalog-review`.
+4. A reviewer of the `plugin-catalog-signing` environment, other than the person who started the run, reads that diff and approves the *Sign and publish* job within 31 days. Approving means having reviewed the diff.
+5. The job signs `catalog.json`, verifies the signature, creates the tag `catalog-v<version>` at the built commit and publishes the release as the latest one.
+
+Sign a catalog right after merging a change that raises a Traefik configuration's `# version:` header. Until then, installations on older edulution-ui versions adopt it from `main`, and once they upgrade to a catalog-reading version they would write the older configuration from the catalog back.
+
+Do not create `catalog-v*` tags or publish any other release in this repository: edulution-ui downloads `catalog.json` from the latest release, so the newest catalog must stay the latest release. A `catalog-v*` tag above the newest signed catalog stops the workflow until it is deleted. Re-running an old workflow run fails once a newer catalog exists; start a new run instead.
 
 Run the builder's tests locally with `node --test scripts/*.test.mjs`.
 
@@ -85,14 +89,16 @@ Run the builder's tests locally with `node --test scripts/*.test.mjs`.
 
 Set by a repository admin; without them, anyone with write access can get content signed.
 
-- **Ruleset on `main`:** changes only through a pull request with one approving review by someone other than the author, code owner review required (`.github/CODEOWNERS`), no force pushes, no deletion.
-- **Environment `plugin-catalog-signing`:** required reviewers, *Prevent self-reviews* on, deployment branches limited to `main`. Secret `MINISIGN_SECRET_KEY`, variable `MINISIGN_PUBLIC_KEY`.
+- **Ruleset on `main`:** changes only through a pull request with one approving review by someone other than the author, code owner review required (`.github/CODEOWNERS`), *Dismiss stale pull request approvals when new commits are pushed* on, *Require approval of the most recent reviewable push* on, no force pushes, no deletion, and no bypass actors.
+- **Actions:** *Allow GitHub Actions to create and approve pull requests* off.
+- **Environment `plugin-catalog-signing`:** required reviewers, *Prevent self-reviews* on, *Allow administrators to bypass configured protection rules* off, deployment branches limited to `main`. Secret `MINISIGN_SECRET_KEY`.
+- **Repository variable `MINISIGN_PUBLIC_KEY`:** a repository variable, not an environment one, because the build job verifies the previous catalog with it.
 - **Immutable releases** on, so a published catalog and its tag cannot be changed.
-- **Team access:** `release-managers` needs write access to count as code owner of `.github/` and `scripts/`.
+- **Team access:** `release-managers` needs write access to count as code owner of `.github/` and `scripts/`. Grant it before enabling the ruleset and check that `gh api repos/edulution-io/edulution-plugins/codeowners/errors` reports no errors.
 
 ### Key handling
 
-Generate the key pair once, on a trusted machine: `minisign -G -W -p plugin-catalog.pub -s plugin-catalog.key`. The CI copy has no password (`-W`) because a password stored next to the key in the same environment adds nothing; keep an offline backup of the key encrypted. Store the contents of `plugin-catalog.key` as `MINISIGN_SECRET_KEY` and the second line of `plugin-catalog.pub` as `MINISIGN_PUBLIC_KEY`, and hand the public key to edulution-ui. Rotating the key needs an edulution-ui release that ships the new public key before the first catalog signed with it.
+Generate the key pair once, on a trusted machine, with minisign 0.11 or 0.12: `minisign -G -W -p plugin-catalog.pub -s plugin-catalog.key`. minisign 2 creates SLH-DSA keys by default, which neither the workflow's minisign nor edulution-ui accepts; with minisign 2, add `-E` for an Ed25519 key. The CI copy has no password (`-W`) because a password stored next to the key in the same environment adds nothing; keep an offline backup of the key encrypted. Store the contents of `plugin-catalog.key` as `MINISIGN_SECRET_KEY` and the second line of `plugin-catalog.pub` as `MINISIGN_PUBLIC_KEY`, and hand the public key to edulution-ui. To rotate the key, first release edulution-ui with both the old and the new public key, since it re-verifies its stored catalog on every load. Then store the new key pair, set the repository variable `MINISIGN_PREVIOUS_PUBLIC_KEY` to the old public key so the workflow can still verify the previous catalog, and sign a catalog. Afterwards remove the old key from edulution-ui and the variable.
 
 ## Prerequisites
 

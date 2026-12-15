@@ -15,7 +15,7 @@ jobs:
     name: Build catalog
     runs-on: ubuntu-24.04
     outputs:
-      version: ${{ steps.version.outputs.version }}
+      version: ${{ steps.previous.outputs.version }}
     steps:
       - name: Refuse anything but main
         if: github.ref != 'refs/heads/main'
@@ -32,48 +32,155 @@ jobs:
       - name: Test the catalog builder
         run: node --test scripts/*.test.mjs
 
-      - name: Determine the catalog version
-        id: version
+      - name: Install minisign
         run: |
-          previous_tag="$(git tag --list 'catalog-v*' --sort=-version:refname | head -n 1)"
-          previous_version="${previous_tag#catalog-v}"
-          if [ -n "${previous_tag}" ] && ! [[ "${previous_version}" =~ ^[0-9]+$ ]]; then
-            echo "::error::Unexpected catalog tag ${previous_tag}."
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends minisign
+
+      # The baseline is the newest catalog with a valid signature, never a bare tag: a tag anyone with
+      # write access can push would otherwise hide changes from the review diff.
+      - name: Find the previous catalog
+        id: previous
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MINISIGN_PUBLIC_KEY: ${{ vars.MINISIGN_PUBLIC_KEY }}
+          MINISIGN_PREVIOUS_PUBLIC_KEY: ${{ vars.MINISIGN_PREVIOUS_PUBLIC_KEY }}
+        run: |
+          if [ -z "${MINISIGN_PUBLIC_KEY}" ]; then
+            echo "::error::The repository variable MINISIGN_PUBLIC_KEY is not set."
             exit 1
           fi
-          echo "version=$(( ${previous_version:-0} + 1 ))" >> "${GITHUB_OUTPUT}"
-          echo "previous_tag=${previous_tag}" >> "${GITHUB_OUTPUT}"
+          tag_pattern='^catalog-v[1-9][0-9]{0,8}$'
+          release_tags="$(gh release list --repo "${GITHUB_REPOSITORY}" --limit 1000 \
+            --json tagName,isDraft --jq '.[] | select(.isDraft | not) | .tagName')"
+          previous_tag="$(printf '%s\n' "${release_tags}" | { grep -E "${tag_pattern}" || true; } | sort -V | tail -n 1)"
+          previous_version="${previous_tag#catalog-v}"
+          previous_version="${previous_version:-0}"
+
+          while read -r tag; do
+            if ! [[ "${tag}" =~ ${tag_pattern} ]]; then
+              echo "::error::Unexpected tag ${tag}."
+              exit 1
+            fi
+            if (( ${tag#catalog-v} > previous_version )); then
+              echo "::error::Tag ${tag} has no published catalog. Delete it before signing."
+              exit 1
+            fi
+          done < <(git tag --list 'catalog-v*')
+
+          if [ "${previous_version}" != 0 ]; then
+            previous_dir="${RUNNER_TEMP}/previous"
+            gh release download "${previous_tag}" --repo "${GITHUB_REPOSITORY}" --dir "${previous_dir}" \
+              --pattern catalog.json --pattern catalog.json.minisig
+            verified=false
+            for key in "${MINISIGN_PUBLIC_KEY}" "${MINISIGN_PREVIOUS_PUBLIC_KEY}"; do
+              if [ -n "${key}" ] && minisign -V -q -P "${key}" -m "${previous_dir}/catalog.json"; then
+                verified=true
+                break
+              fi
+            done
+            if [ "${verified}" != true ]; then
+              echo "::error::The signature of ${previous_tag} does not verify."
+              exit 1
+            fi
+
+            previous_commit="$(jq -r --argjson version "${previous_version}" \
+              'select(.type == "edulution-plugin-catalog" and .version == $version) | .commit' \
+              "${previous_dir}/catalog.json")"
+            if ! [[ "${previous_commit}" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::${previous_tag} does not hold catalog version ${previous_version}."
+              exit 1
+            fi
+            if [ "$(git rev-parse --verify "refs/tags/${previous_tag}^{commit}")" != "${previous_commit}" ]; then
+              echo "::error::Tag ${previous_tag} does not point at the commit its catalog was built from."
+              exit 1
+            fi
+            # A re-run keeps the GITHUB_SHA of its original run, which may predate the newest catalog.
+            if ! git merge-base --is-ancestor "${previous_commit}" "${GITHUB_SHA}"; then
+              echo "::error::${GITHUB_SHA} does not contain ${previous_commit}, the commit of ${previous_tag}. Start a new run instead of re-running an old one."
+              exit 1
+            fi
+          fi
+
+          {
+            echo "previous_version=${previous_version}"
+            echo "previous_commit=${previous_commit:-}"
+            echo "version=$(( previous_version + 1 ))"
+          } >> "${GITHUB_OUTPUT}"
 
       - name: Build catalog.json
         env:
-          VERSION: ${{ steps.version.outputs.version }}
+          VERSION: ${{ steps.previous.outputs.version }}
         run: node scripts/build-catalog.mjs --version "${VERSION}" --commit "${GITHUB_SHA}" --out catalog.json
 
+      # The diff is computed from the two catalogs themselves, so it shows exactly the content the signature
+      # covers, independent of git attributes, checkout filters or changes to the builder.
       - name: Show what the signature will cover
         env:
-          VERSION: ${{ steps.version.outputs.version }}
-          PREVIOUS_TAG: ${{ steps.version.outputs.previous_tag }}
+          VERSION: ${{ steps.previous.outputs.version }}
+          PREVIOUS_VERSION: ${{ steps.previous.outputs.previous_version }}
+          PREVIOUS_COMMIT: ${{ steps.previous.outputs.previous_commit }}
         run: |
-          empty_tree="$(git hash-object -t tree /dev/null)"
-          base="${PREVIOUS_TAG:-${empty_tree}}"
+          review_dir="${RUNNER_TEMP}/review"
+          new_dir="catalog-v${VERSION}"
+          if [ "${PREVIOUS_VERSION}" = 0 ]; then
+            old_dir="no-previous-catalog"
+            baseline="nothing (first catalog)"
+            mkdir -p "${review_dir}/${old_dir}"
+          else
+            old_dir="catalog-v${PREVIOUS_VERSION}"
+            baseline="catalog v${PREVIOUS_VERSION} (commit \`${PREVIOUS_COMMIT}\`)"
+            node scripts/extract-catalog.mjs "${RUNNER_TEMP}/previous/catalog.json" "${review_dir}/${old_dir}"
+          fi
+          node scripts/extract-catalog.mjs catalog.json "${review_dir}/${new_dir}"
+
+          status=0
+          (cd "${review_dir}" && diff -ruN --text "${old_dir}" "${new_dir}") > catalog.diff || status=$?
+          if [ "${status}" -gt 1 ]; then
+            exit "${status}"
+          fi
+
+          summary="${RUNNER_TEMP}/summary.md"
           {
             echo "## Plugin catalog v${VERSION}"
             echo
-            echo "Commit \`${GITHUB_SHA}\`, compared with \`${PREVIOUS_TAG:-nothing (first catalog)}\`."
-            echo "Approving the signing job means you reviewed this diff."
+            echo "Built from commit \`${GITHUB_SHA}\` and compared with ${baseline}."
+            echo "Approving the signing job means you reviewed this diff. It is also attached as the artifact \`catalog-review\`."
             echo
-            echo '```diff'
-            git diff "${base}" "${GITHUB_SHA}" -- ':(glob)apps/**/*.yml'
-            echo '```'
-          } >> "${GITHUB_STEP_SUMMARY}"
+            if [ -s catalog.diff ]; then
+              # Escaped into <pre> so the reviewed YAML cannot end the block; control and bidi characters are made visible.
+              echo '<pre>'
+              perl -CSD -pe 's/&/&amp;/g; s/</&lt;/g; s/>/&gt;/g;
+                s/([\x00-\x08\x0B-\x1F\x7F])/sprintf("\\x%02X", ord($1))/ge;
+                s/([\x{200B}-\x{200F}\x{202A}-\x{202E}\x{2066}-\x{2069}\x{FEFF}])/sprintf("[U+%04X]", ord($1))/ge' catalog.diff
+              echo '</pre>'
+            else
+              echo '**No content changes since the previous catalog.**'
+            fi
+          } > "${summary}"
+          # GitHub drops a step summary over 1 MiB without failing the job.
+          if [ "$(stat -c %s "${summary}")" -gt 1000000 ]; then
+            echo "::error::The review diff is too large for the job summary."
+            exit 1
+          fi
+          cat "${summary}" >> "${GITHUB_STEP_SUMMARY}"
 
+      # Kept as long as the signing job may wait for its approval.
       - name: Keep catalog.json for the signing job
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: catalog
           path: catalog.json
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 31
+
+      - name: Keep the review diff
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: catalog-review
+          path: catalog.diff
+          if-no-files-found: error
+          retention-days: 31
 
   sign:
     name: Sign and publish
@@ -123,6 +230,22 @@ jobs:
           MINISIGN_PUBLIC_KEY: ${{ vars.MINISIGN_PUBLIC_KEY }}
         run: minisign -V -P "${MINISIGN_PUBLIC_KEY}" -m catalog.json
 
+      # gh release create would silently attach the release to a tag pushed in the meantime, whatever its commit.
+      - name: Create the tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          tag="catalog-v${VERSION}"
+          if ! gh api --method POST "repos/${GITHUB_REPOSITORY}/git/refs" \
+            -f ref="refs/tags/${tag}" -f sha="${GITHUB_SHA}" > /dev/null; then
+            existing="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${tag}" --jq '.object.sha')"
+            if [ "${existing}" != "${GITHUB_SHA}" ]; then
+              echo "::error::Tag ${tag} already exists and does not point at ${GITHUB_SHA}."
+              exit 1
+            fi
+          fi
+
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -130,7 +253,7 @@ jobs:
         run: |
           gh release create "catalog-v${VERSION}" catalog.json catalog.json.minisig \
             --repo "${GITHUB_REPOSITORY}" \
-            --target "${GITHUB_SHA}" \
+            --verify-tag \
             --title "Plugin catalog v${VERSION}" \
             --notes "Signed plugin catalog of ${GITHUB_SHA}." \
             --latest
