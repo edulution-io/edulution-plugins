@@ -13,9 +13,10 @@ const COMMIT_PATTERN = /^[0-9a-f]{40}$/;
 const VERSION_PATTERN = /^[1-9][0-9]*$/;
 const CATALOG_PATH_PATTERN = /^(?:[A-Za-z0-9_][A-Za-z0-9._-]*\/)*[A-Za-z0-9_][A-Za-z0-9._-]*\.yml$/;
 const YAML_FILE_PATTERN = /\.ya?ml$/i;
-// YAML also breaks lines at CR, NEL, U+2028 and U+2029, which diff does not, and invisible or blank-looking
-// characters hide content from the reviewer. So only LF and visible characters are allowed.
-export const INVISIBLE_CHARACTER = /[^\x20-\x7E\p{L}\p{N}\p{P}\p{S}]|[ᅟᅠ⠀ㅤﾠ]/gu;
+// YAML also breaks lines at CR, NEL, U+2028 and U+2029, which diff does not, and invisible, look-alike or
+// double-width characters hide content from the reviewer. Every allowed character is one column wide, which the
+// review's line folding relies on.
+export const UNLISTED_CHARACTER = /[^\x20-\x7EÄÖÜäöüß–—]/gu;
 const utf8Decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 export const isInvokedAsScript = (moduleUrl) =>
@@ -32,10 +33,10 @@ export const assertCatalogPath = (catalogPath) => {
 
 export const assertCatalogContents = (catalogPath, contents) => {
   for (const [lineIndex, line] of contents.split('\n').entries()) {
-    const match = line.match(new RegExp(INVISIBLE_CHARACTER.source, 'u'));
+    const match = line.match(new RegExp(UNLISTED_CHARACTER.source, 'u'));
     if (match) {
       throw new Error(
-        `${catalogPath}:${lineIndex + 1} contains ${codePointName(match[0])}; only LF line breaks and visible characters are allowed`,
+        `${catalogPath}:${lineIndex + 1} contains ${codePointName(match[0])}; only LF line breaks, printable ASCII, German umlauts and dashes are allowed`,
       );
     }
   }

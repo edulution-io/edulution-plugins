@@ -6,7 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
 import {
   CATALOG_TYPE,
-  INVISIBLE_CHARACTER,
+  UNLISTED_CHARACTER,
   assertCatalogContents,
   assertCatalogPath,
   codePointName,
@@ -33,7 +33,7 @@ export const catalogFiles = (catalog) => {
 
 // The job summary's <pre> does not wrap, so a long line could carry content past the visible edge.
 export const renderLine = (line) => {
-  const characters = [...line.replace(INVISIBLE_CHARACTER, (character) => `[${codePointName(character)}]`)];
+  const characters = [...line.replace(UNLISTED_CHARACTER, (character) => `[${codePointName(character)}]`)];
   if (characters.length <= FOLD_WIDTH) return [characters.join('')];
 
   const marker = '+- '.includes(characters[0]) ? characters[0] : '';
