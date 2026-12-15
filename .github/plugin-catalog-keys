@@ -1,0 +1,3 @@
+# Trusted minisign public keys of the plugin catalog, one per line: the second line of a minisign .pub file.
+# The workflow accepts a previous catalog and verifies a new signature only with these keys. edulution-ui ships
+# the same keys. Changes need a review by @edulution-io/release-managers (CODEOWNERS).
