@@ -76,14 +76,14 @@ The signature states that a maintainer reviewed and released this content; it do
 The builder refuses anything a reviewer could miss:
 
 - YAML files must be named `*.yml`; `*.yaml` or other spellings of the extension fail the build instead of being left out.
-- File contents may contain only LF line breaks and visible characters: no CR, tab, control, format or invisible characters. YAML treats CR, NEL, U+2028 and U+2029 as line breaks, which a diff does not show. Umlauts, dashes and other visible Unicode characters are fine.
+- File contents may contain only LF line breaks, printable ASCII, the German umlauts `ÄÖÜäöüß` and the dashes `–` and `—`. YAML treats CR, NEL, U+2028 and U+2029 as line breaks, which a diff does not show, and other characters can be invisible, look like ASCII or take two columns, which hides content in the review. Extend the list in `scripts/build-catalog.mjs` only with characters that are one column wide and cannot be mistaken for another.
 - No symlinks, and path segments made only of `A-Z a-z 0-9 . _ -` that do not start with a dot.
 
 ### Releasing a catalog
 
 1. Merge the plugin change to `main`. For older edulution-ui versions and runtime assets this already releases it (see above).
 2. Run **Actions → Sign plugin catalog → Run workflow** on `main`. The workflow refuses any other branch.
-3. The *Build catalog* job takes as baseline the highest published `catalog-v*` release whose catalog verifies with a key in [`.github/plugin-catalog-keys`](.github/plugin-catalog-keys) and whose tag points at the catalog's commit. Releases that fail these checks are skipped and listed in the job summary. The job checks that `main` contains the baseline's commit, numbers the new catalog above every `catalog-v*` release or tag that exists, and writes the diff between the baseline's contents and the new catalog into its job summary and the artifact `catalog-review`, together with the SHA-256 of `catalog.json`. The diff lists every added, removed and changed file and folds lines longer than 120 characters.
+3. The *Build catalog* job takes as baseline the highest published `catalog-v*` release whose catalog verifies with a key in [`.github/plugin-catalog-keys`](.github/plugin-catalog-keys) and whose tag points at the catalog's commit. Releases that fail these checks are skipped and listed in the job summary. The job checks that `main` contains the baseline's commit, numbers the new catalog above the baseline and above every `catalog-v*` release or tag that is at most 1000 above the baseline or above another such number, and writes the diff between the baseline's contents and the new catalog into its job summary and the artifact `catalog-review`, together with the SHA-256 of `catalog.json`. The diff lists every added, removed and changed file and folds lines longer than 120 characters.
 4. A reviewer of the `plugin-catalog-signing` environment, other than the person who started the run, reads that diff and approves the *Sign and publish* job within 30 days. Approving means having reviewed the diff.
 5. The job checks that `catalog.json` has the reviewed SHA-256, signs it, verifies the signature with a trusted key, creates the tag `catalog-v<version>` at the built commit and publishes the release as the latest one.
 
@@ -93,7 +93,7 @@ Re-running an old workflow run fails once a newer catalog exists; start a new ru
 
 ### Releases and tags
 
-Do not create `catalog-v*` tags or publish any other release in this repository. A stray `catalog-v*` tag or release does not become a baseline, but its number is skipped: with immutable releases, GitHub never frees the tag name of a deleted release, and the tag ruleset keeps `catalog-v*` tags from being deleted.
+Do not create `catalog-v*` tags or publish any other release in this repository. A stray `catalog-v*` tag or release does not become a baseline, but its number is skipped: with immutable releases, GitHub never frees the tag name of a deleted release, and the tag ruleset keeps `catalog-v*` tags from being deleted. Numbers are counted upward from the baseline, and a gap of more than 1000 ends the count; the numbers above it are ignored and listed in the job summary. So a single stray tag cannot use up the version numbers, while a baseline that falls back to an older release, for example after a failed download, never lowers the version. To remove a stray tag anyway, a repository admin sets the tag ruleset to *Disabled*, deletes the tag and sets the ruleset back to *Active*.
 
 **Known gap:** GitHub does not protect which release is marked *latest*, and edulution-ui currently downloads `catalog.json` from the latest release. Anyone with write access can mark an older signed catalog as latest, which a fresh installation without a stored catalog accepts, or publish an unrelated release as latest, which stops catalog updates. edulution-ui must therefore pick the highest `catalog-v*` release that verifies instead of following *latest*, and ship a minimum catalog version.
 

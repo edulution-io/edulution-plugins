@@ -57,13 +57,11 @@ jobs:
           published_tags="$(gh release list --repo "${GITHUB_REPOSITORY}" --limit 1000 \
             --json tagName,isDraft --jq '.[] | select(.isDraft | not) | .tagName')"
 
-          highest_seen=0
+          declare -A taken_numbers=()
           while read -r tag <&3; do
             [ -n "${tag}" ] || continue
             if [[ "${tag}" =~ ${tag_pattern} ]]; then
-              if (( ${tag#catalog-v} > highest_seen )); then
-                highest_seen="${tag#catalog-v}"
-              fi
+              taken_numbers["${tag#catalog-v}"]=1
             else
               echo "- Ignored \`$(printable "${tag}")\`: not a catalog version." >> "${notes}"
             fi
@@ -115,9 +113,19 @@ jobs:
             exit 1
           fi
 
-          version=$(( highest_seen + 1 ))
+          # A number counts if it is at most 1000 above the last counted one, starting from the baseline. A baseline
+          # that falls back to an older release then never lowers the version, and one stray tag cannot use them up.
+          version=$(( previous_version + 1 ))
+          while read -r number <&3; do
+            [ -n "${number}" ] || continue
+            if (( number > version + 999 )); then
+              echo "- Ignored \`catalog-v${number}\`: more than 1000 above the highest number before it ($(( version - 1 )))." >> "${notes}"
+            elif (( number >= version )); then
+              version=$(( number + 1 ))
+            fi
+          done 3< <(printf '%s\n' "${!taken_numbers[@]}" | sort -n)
           if (( version > 999999999999999 )); then
-            echo "::error::No catalog version is left above catalog-v${highest_seen}."
+            echo "::error::No catalog version is left above catalog-v${previous_version}."
             exit 1
           fi
           {

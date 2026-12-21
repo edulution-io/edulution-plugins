@@ -94,6 +94,14 @@ test('folds a long line, marking every continuation', () => {
   assert.match(rendered.at(-1), /privileged: true/);
 });
 
+test('folds by display width, as every character it leaves unmarked is one column wide', () => {
+  const rendered = renderLine(`+  web: {image: x, n: ${'\u6f22'.repeat(78)}, privileged: true}`);
+
+  assert.ok(rendered.every((line) => /^[\x20-\x7E↪]*$/.test(line)));
+  assert.ok(rendered.every((line) => [...line].length <= FOLD_WIDTH + 2));
+  assert.match(rendered[0], /^\+  web: \{image: x, n: \[U\+6F22\]/);
+});
+
 test('leaves a short line as it is', () => {
   assert.deepEqual(renderLine(' context: ä — ß'), [' context: ä — ß']);
 });
