@@ -113,20 +113,17 @@ jobs:
             exit 1
           fi
 
-          # Numbers far above the baseline are ignored, so a single stray tag cannot use up every version.
-          version_window_end=$(( previous_version + 1000 ))
+          # A number counts if it is at most 1000 above the last counted one, starting from the baseline. A baseline
+          # that falls back to an older release then never lowers the version, and one stray tag cannot use them up.
           version=$(( previous_version + 1 ))
           while read -r number <&3; do
             [ -n "${number}" ] || continue
-            if (( number > version_window_end )); then
-              echo "- Ignored \`catalog-v${number}\`: more than 1000 above the baseline." >> "${notes}"
+            if (( number > version + 999 )); then
+              echo "- Ignored \`catalog-v${number}\`: more than 1000 above the highest number before it ($(( version - 1 )))." >> "${notes}"
             elif (( number >= version )); then
               version=$(( number + 1 ))
             fi
           done 3< <(printf '%s\n' "${!taken_numbers[@]}" | sort -n)
-          while [ -n "${taken_numbers[${version}]:-}" ]; do
-            version=$(( version + 1 ))
-          done
           if (( version > 999999999999999 )); then
             echo "::error::No catalog version is left above catalog-v${previous_version}."
             exit 1
