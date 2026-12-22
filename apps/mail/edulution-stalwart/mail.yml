@@ -54,13 +54,7 @@ http:
         - websecure
       tls: {}
 
-    # Exchange protocols of Stalwart 1.2: ActiveSync for phones (iOS Mail, Gmail, Samsung
-    # Email), EWS for Outlook for Mac and Apple Mail, MAPI over HTTP for classic Outlook for
-    # Windows, the offline address book, and Autodiscover on the main host, where Outlook
-    # and phones ask first. Stalwart matches these segments case-insensitively, so the rule
-    # does too. No buffering middleware: an ActiveSync Ping and EWS streaming notifications
-    # hold the response open until something changes, and a buffer would hold it back.
-    # Stalwart answers only while x:Exchange is enabled; otherwise these paths return 404.
+    # No buffering: ActiveSync Ping and EWS streaming hold the response open.
     edulution-stalwart-exchange:
       rule: PathRegexp(`(?i)^/(microsoft-server-activesync|ews|mapi|oab|autodiscover)(/|$)`)
       service: edulution-stalwart
