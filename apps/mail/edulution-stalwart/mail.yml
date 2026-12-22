@@ -1,5 +1,5 @@
-# version: v1.0
-# updated: 2026-08-15T00:00:00Z
+# version: v1.1
+# updated: 2026-11-25T00:00:00Z
 
 # Traefik-Routen für edulution mail auf Stalwart.
 #
@@ -53,6 +53,17 @@ http:
       entryPoints:
         - websecure
       tls: {}
+
+    # No buffering: ActiveSync Ping and EWS streaming hold the response open.
+    edulution-stalwart-exchange:
+      rule: PathRegexp(`(?i)^/(microsoft-server-activesync|ews|mapi|oab|autodiscover)(/|$)`)
+      service: edulution-stalwart
+      entryPoints:
+        - websecure
+      tls: {}
+      priority: 3000
+      middlewares:
+        - stalwart-headers
 
   middlewares:
     stalwart-headers:
